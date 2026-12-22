@@ -245,8 +245,9 @@ jobs:
         shell: powershell
         env:
           SUMMARY_PROVIDER: ${{ vars.SUMMARY_PROVIDER || 'codex' }}
-          CODEX_COMMAND: ${{ vars.CODEX_COMMAND || 'C:\Users\April\AppData\Roaming\npm\codex.cmd' }}
-          CODEX_MODEL: ${{ vars.CODEX_MODEL || '' }}
+          CODEX_COMMAND: ${{ vars.BRIEFING_CODEX_COMMAND || vars.CODEX_COMMAND || 'codex.cmd' }}
+          CODEX_MODEL: ${{ vars.BRIEFING_CODEX_MODEL || 'gpt-6.3-astra' }}
+          BRIEFING_CODEX_EFFORT: ${{ vars.BRIEFING_CODEX_EFFORT || 'max' }}
           CODEX_TIMEOUT_SECONDS: ${{ vars.CODEX_TIMEOUT_SECONDS || '900' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4.1-mini' }}
@@ -254,7 +255,7 @@ jobs:
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           NAVER_NEWS_PAGES: ${{ vars.NAVER_NEWS_PAGES || '5' }}
-          NEWS_MAX_ITEMS: ${{ vars.NEWS_MAX_ITEMS || '200' }}
+          NEWS_MAX_ITEMS: ${{ vars.NEWS_MAX_ITEMS || '500' }}
           GOOGLE_NEWS_ENABLED: "false"
           POLICY_RSS_ENABLED: "false"
           KSKILL_PROXY_BASE_URL: ${{ vars.KSKILL_PROXY_BASE_URL || 'https://k-skill-proxy.nomadamas.org' }}
@@ -427,6 +428,7 @@ jobs:
           }
 
       - name: Save prepared briefing for delivery recovery
+        if: ${{ inputs.send_image || inputs.send_summary || inputs.send_podcast }}
         shell: powershell
         env:
           TARGET_CHATROOM: ${{ github.event.inputs.target_chatroom || vars.TARGET_CHATROOM }}
@@ -453,6 +455,7 @@ jobs:
           Write-Host "Saved briefing bundle: $($saved.bundle_id)"
 
       - name: Deliver saved briefing and record progress
+        if: ${{ inputs.send_image || inputs.send_summary || inputs.send_podcast }}
         timeout-minutes: 15
         shell: powershell
         run: |

@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 
+BRIEFING_CANDIDATE_LIMIT = 500
+
+
 def parse_bool(value: str | None, default: bool = False) -> bool:
     if value is None or value == "":
         return default
@@ -116,6 +119,7 @@ class Config:
     request_timeout_seconds: float
 
     output_dir: Path
+    codex_reasoning_effort: str = "high"
 
 
 def _optional_coord(name: str) -> int | None:
@@ -130,6 +134,7 @@ def _optional_coord(name: str) -> int | None:
 
 def load_config(env_file: str | Path | None = ".env") -> Config:
     load_env_file(env_file)
+    provider = os.getenv("SUMMARY_PROVIDER", "auto").strip().lower() or "auto"
     default_terms = [
         "병무청",
         "병역",
@@ -160,10 +165,11 @@ def load_config(env_file: str | Path | None = ".env") -> Config:
         kakao_step_delay_seconds=parse_float(os.getenv("KAKAO_STEP_DELAY_SECONDS"), 0.7),
         openai_api_key=os.getenv("OPENAI_API_KEY", ""),
         openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-        summary_provider=os.getenv("SUMMARY_PROVIDER", "auto").strip().lower() or "auto",
+        summary_provider=provider,
         agency_name=os.getenv("AGENCY_NAME", "병무청").strip() or "병무청",
         codex_command=os.getenv("CODEX_COMMAND", "codex.cmd"),
         codex_model=os.getenv("CODEX_MODEL", ""),
+        codex_reasoning_effort=os.getenv("BRIEFING_CODEX_EFFORT", "high").strip() or "high",
         codex_timeout_seconds=parse_float(os.getenv("CODEX_TIMEOUT_SECONDS"), 900.0),
         weather_enabled=parse_bool(os.getenv("WEATHER_ENABLED"), True),
         weather_location=os.getenv("WEATHER_LOCATION", "서울"),
@@ -185,7 +191,7 @@ def load_config(env_file: str | Path | None = ".env") -> Config:
             os.getenv("POLICY_RSS_URLS"),
             ["https://www.korea.kr/rss/pressrelease.xml"],
         ),
-        max_items=parse_int(os.getenv("NEWS_MAX_ITEMS"), 200),
+        max_items=parse_int(os.getenv("NEWS_MAX_ITEMS"), BRIEFING_CANDIDATE_LIMIT if provider == "codex" else 200),
         lookback_days=parse_int(os.getenv("NEWS_LOOKBACK_DAYS"), 2),
         fetch_article_text=parse_bool(os.getenv("FETCH_ARTICLE_TEXT"), False),
         request_timeout_seconds=parse_float(os.getenv("REQUEST_TIMEOUT_SECONDS"), 15.0),

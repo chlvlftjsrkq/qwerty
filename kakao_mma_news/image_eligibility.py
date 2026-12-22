@@ -80,9 +80,11 @@ def _meta_page_title(html: str) -> str:
             if updated == decoded:
                 break
             decoded = updated
-        return repair_korean_mojibake(
-            re.sub(r"\s+", " ", decoded).strip().lstrip("\ufeff")
-        )
+        # Latin-1 bytes such as 0xA0 are lost if whitespace is collapsed first.
+        decoded = repair_korean_mojibake(decoded)
+        if re.search(r"[\x80-\x9f\ufffd]", decoded):
+            return ""
+        return re.sub(r"\s+", " ", decoded).strip().lstrip("\ufeff")
 
     selectors = (
         ("property", "og:title"),
@@ -164,10 +166,29 @@ def probe_article_image(page_url: str, timeout: float = 6.0) -> ImageProbe:
 def filter_image_eligible_articles(
     articles: list[Article],
     *,
+    limit: int | None = None,
     timeout: float = 6.0,
     max_workers: int = 12,
     probe: Callable[[str, float], ImageProbe] = probe_article_image,
 ) -> tuple[list[Article], dict[str, int]]:
+    if limit is not None and len(articles) > max(1, limit):
+        limit = max(1, limit)
+        selected: list[Article] = []
+        totals: dict[str, int] = {}
+        offset = 0
+        while offset < len(articles) and len(selected) < limit:
+            # Bound network work even when a source has no usable images.
+            batch = articles[offset : offset + max(max_workers, limit - len(selected))]
+            offset += len(batch)
+            eligible, stats = filter_image_eligible_articles(
+                batch, timeout=timeout, max_workers=max_workers, probe=probe,
+            )
+            for key, value in stats.items():
+                totals[key] = totals.get(key, 0) + value
+            selected.extend(eligible)
+        totals["selected"] = min(len(selected), limit)
+        return selected[:limit], totals
+
     candidates: list[tuple[int, Article]] = []
     stats = {
         "input": len(articles),

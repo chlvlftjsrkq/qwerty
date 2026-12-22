@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 import re
+from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -12,7 +13,7 @@ from typing import Iterable
 from urllib.parse import quote_plus, urlencode, urlparse, urlunparse, parse_qsl
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .config import Config
+from .config import BRIEFING_CANDIDATE_LIMIT, Config
 
 
 try:
@@ -123,20 +124,25 @@ def strip_html(value: str | None) -> str:
 
 
 def repair_korean_mojibake(value: str) -> str:
-    """Repair Korean CP949 bytes that were decoded as Latin-1 by a news source."""
+    """Recover Korean UTF-8 or CP949 bytes incorrectly decoded as Latin-1."""
     if not value:
         return ""
     suspicious = sum(0x80 <= ord(char) <= 0xFF for char in value)
     if suspicious < 3:
         return value
     try:
-        repaired = value.encode("latin-1").decode("cp949")
-    except (UnicodeEncodeError, UnicodeDecodeError):
+        raw = value.encode("latin-1")
+    except UnicodeEncodeError:
         return value
-    repaired_hangul = len(re.findall(r"[가-힣]", repaired))
-    repaired_suspicious = sum(0x80 <= ord(char) <= 0xFF for char in repaired)
-    if repaired_hangul >= 2 and repaired_suspicious < suspicious:
-        return repaired
+    for encoding in ("utf-8", "cp949"):
+        try:
+            repaired = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        repaired_hangul = len(re.findall(r"[가-힣]", repaired))
+        repaired_suspicious = sum(0x80 <= ord(char) <= 0xFF for char in repaired)
+        if repaired_hangul >= 2 and repaired_suspicious < suspicious:
+            return repaired
     return value
 
 
@@ -639,7 +645,36 @@ def fetch_article_text(url: str, timeout: float) -> str:
     return normalize_space(f"{meta_text} {joined}")[:4000]
 
 
-def collect_articles(config: Config, target_date: date, start_date: date | None = None) -> list[Article]:
+def balanced_candidates(articles: list[Article], terms: list[str]) -> list[Article]:
+    """Interleave keyword queues, retaining newest-first order within each queue."""
+    queues = {term.casefold(): deque() for term in terms if term.strip()}
+    for index, article in enumerate(articles):
+        text = f"{article.title} {article.summary} {article.content}".casefold()
+        for term, queue in queues.items():
+            if term in text:
+                queue.append(index)
+
+    # A single URL can match several queries. Reserve rare terms first and
+    # advance every other queue past entries that already have a slot.
+    active = sorted(queues.values(), key=len)
+    used: set[int] = set()
+    result: list[Article] = []
+    while active:
+        for queue in active:
+            while queue and queue[0] in used:
+                queue.popleft()
+            if queue:
+                index = queue.popleft()
+                used.add(index)
+                result.append(articles[index])
+        active = [queue for queue in active if queue]
+    result.extend(article for index, article in enumerate(articles) if index not in used)
+    return result
+
+
+def collect_articles(
+    config: Config, target_date: date, start_date: date | None = None, *, reserve_for_images: bool = False,
+) -> list[Article]:
     effective_start = start_date or target_date
     if effective_start > target_date:
         raise ValueError("start_date must be earlier than or equal to target_date")
@@ -673,6 +708,13 @@ def collect_articles(config: Config, target_date: date, start_date: date | None 
 
     if errors:
         print("일부 뉴스 소스 수집 실패:", "; ".join(errors))
+    if config.summary_provider == "codex":
+        limit = max(1, min(config.max_items, BRIEFING_CANDIDATE_LIMIT))
+        # Only use already collected results to replace failed image checks.
+        pool = balanced_candidates(filtered, config.query_terms)
+        selected = pool[: limit * (2 if reserve_for_images else 1)]
+        print(f"Briefing pool: filtered={len(filtered)} limit={limit} reserves={max(0, len(selected) - limit)}")
+        return selected
     return filtered[: config.max_items]
 
 

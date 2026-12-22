@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 
 URL_RE = re.compile(r"https?://[^\s)>\]]+")
-NUMBERED_TITLE_RE = re.compile(r"^(?:#\s*)?(?:[1-9]️⃣|🔟|\d+(?:[.)])?)\s+(.+?)\s*$")
+NUMBERED_TITLE_RE = re.compile(r"^(?:#\s*)?(?:[1-9]️⃣|🔟|(?:10|[1-9])[.)]?)\s+(.+?)\s*$")
 TRACKING_QUERY_KEYS = {
     "fbclid",
     "gclid",

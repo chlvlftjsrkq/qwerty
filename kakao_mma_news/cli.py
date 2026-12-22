@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .config import load_config
+from .config import BRIEFING_CANDIDATE_LIMIT, load_config
 from .kakao import post_to_kakao
 from .news import KST, collect_articles, save_articles
 from .summarize import build_summary
@@ -63,12 +63,13 @@ def main() -> int:
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    articles = collect_articles(config, target_date, start_date=start_date)
+    articles = collect_articles(config, target_date, start_date=start_date, reserve_for_images=args.require_article_images)
     if args.require_article_images:
         from .image_eligibility import filter_image_eligible_articles
 
         articles, image_stats = filter_image_eligible_articles(
             articles,
+            limit=min(config.max_items, BRIEFING_CANDIDATE_LIMIT) if config.summary_provider == "codex" else None,
             timeout=max(1.0, args.image_probe_timeout),
             max_workers=max(1, args.image_probe_workers),
         )
