@@ -13,6 +13,24 @@ PAUSE_FILE_ENV = "KAKAO_DELIVERY_PAUSE_FILE"
 
 
 @contextmanager
+def _keep_delivery_awake():
+    """Request Windows power only while the owner holds the Kakao UI lock."""
+    import ctypes
+    from ctypes import wintypes
+
+    set_state = ctypes.WinDLL("kernel32", use_last_error=True).SetThreadExecutionState
+    set_state.argtypes = [wintypes.DWORD]
+    set_state.restype = wintypes.DWORD
+    continuous, system, display = 0x80000000, 0x00000001, 0x00000002
+    previous = set_state(continuous | system | display)
+    try:
+        yield
+    finally:
+        if previous:
+            set_state(previous | continuous)
+
+
+@contextmanager
 def kakao_delivery_lock():
     # A briefing owns the lock across its child senders; issue alerts also use it.
     if os.getenv("QWERTY_KAKAO_LOCK_PARENT") == str(os.getppid()):
@@ -45,7 +63,8 @@ def kakao_delivery_lock():
         acquired = kernel.WaitForSingleObject(handle, 15000) in (0, 0x80)
         if not acquired:
             raise RuntimeError("다른 카카오톡 전송 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.")
-        yield
+        with _keep_delivery_awake():
+            yield
     finally:
         if acquired:
             kernel.ReleaseMutex(handle)

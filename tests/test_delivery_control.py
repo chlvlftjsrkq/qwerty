@@ -4,9 +4,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 from kakao_mma_news.delivery_control import (
+    _keep_delivery_awake,
     delivery_status,
     is_kakao_delivery_paused,
     pause_file_path,
@@ -17,6 +19,37 @@ from kakao_mma_news.kakao import post_to_kakao
 
 
 class DeliveryControlTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows power management")
+    def test_failure_restores_original_power_request(self) -> None:
+        with patch("ctypes.WinDLL") as library:
+            request = library.return_value.SetThreadExecutionState
+            request.return_value = 0x80000001
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                with _keep_delivery_awake():
+                    raise RuntimeError("interrupted")
+            self.assertEqual([call(0x80000003), call(0x80000001)], request.call_args_list)
+
+    @unittest.skipUnless(os.name == "nt", "Windows direct delivery")
+    def test_direct_post_refuses_enter_if_focus_changes(self):
+        config = SimpleNamespace(
+            target_chatroom="test", kakao_wait_seconds=1.0, kakao_step_delay_seconds=0,
+            kakao_max_chunk_chars=3000, kakao_send_enter=True,
+        )
+        with (
+            patch("kakao_mma_news.kakao.is_kakao_delivery_paused", return_value=False),
+            patch("kakao_mma_news.kakao.kakao_delivery_lock"),
+            patch("scripts.kakao_login_guard.ensure_kakao_ready", return_value={"room_result": {"hwnd": 100}}),
+            patch("scripts.kakao_login_guard.focus_room_input", return_value=101),
+            patch("scripts.kakao_login_guard.require_message_focus", side_effect=[None, RuntimeError("lost focus")]),
+            patch("pyperclip.copy"),
+            patch("pyautogui.hotkey") as paste,
+            patch("pyautogui.press") as press,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "lost focus"):
+                post_to_kakao(config, "dummy")
+        paste.assert_called_once_with("ctrl", "v")
+        press.assert_not_called()
+
     def test_pause_and_resume_use_configured_marker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             marker = Path(temporary_directory) / "delivery.pause"

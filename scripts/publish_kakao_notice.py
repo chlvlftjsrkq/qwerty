@@ -18,7 +18,7 @@ import win32con
 import win32gui
 import win32process
 from PIL import Image, ImageGrab
-from scripts.kakao_login_guard import ensure_kakao_ready
+from scripts.kakao_login_guard import ensure_kakao_ready, require_room_foreground
 
 try:
     from kakao_mcp import config, controller
@@ -263,16 +263,12 @@ def room_and_chat_region(room: str, wait_seconds: float) -> tuple[int, int, Box,
             "kakaotalk-mcp is unavailable in this Python environment. "
             "Run this command with the workflow PYTHON_EXE."
         ) from KAKAO_MCP_IMPORT_ERROR
-    guard = ensure_kakao_ready(room=room, wait_seconds=max(10.0, wait_seconds), open_room=False)
-    hwnd = controller.find_chat_window(room)
-    if not hwnd:
-        guard = ensure_kakao_ready(room=room, wait_seconds=max(10.0, wait_seconds), open_room=True)
-        hwnd = controller.find_chat_window(room)
-    if not hwnd:
-        raise RuntimeError(f"The exact KakaoTalk room window is not open: {room}")
+    guard = ensure_kakao_ready(room=room, wait_seconds=max(10.0, wait_seconds))
+    hwnd = guard["room_result"]["hwnd"]
 
     controller.bring_window_to_front(hwnd)
     time.sleep(0.4)
+    require_room_foreground(room, hwnd)
     if win32gui.IsIconic(hwnd):
         raise RuntimeError(f"The KakaoTalk room could not be restored: {room}")
 

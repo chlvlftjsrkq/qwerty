@@ -5,7 +5,6 @@ import asyncio
 import json
 import shutil
 import sys
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +12,9 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from kakao_mma_news.config import load_config
 from kakao_mma_news.delivery_control import delivery_status, is_kakao_delivery_paused, kakao_delivery_lock
 from kakao_mma_news.kakao import split_message
-from kakao_mma_news.kakao import post_to_kakao
+from scripts.kakao_login_guard import ensure_kakao_ready, find_open_room, focus_room_input
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,7 +26,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--open-attempts", type=int, default=4, help="KakaoTalk room open retry attempts")
     parser.add_argument("--open-retry-wait", type=float, default=1.5, help="Seconds to wait between room open retries")
     parser.add_argument("--tool-timeout", type=float, default=45.0, help="Maximum seconds for one MCP tool call")
-    parser.add_argument("--skip-login-guard", action="store_true", help="Skip local KakaoTalk login recovery guard")
+    parser.add_argument("--skip-login-guard", action="store_true", help="Skip automatic login, still verify the chat room")
     parser.add_argument("--verify", action="store_true", help="Read recent messages and verify the first chunk")
     return parser.parse_args()
 
@@ -43,12 +41,10 @@ def resolve_mcp_command(value: str) -> str:
 
 
 def ensure_room_not_blocked(room: str) -> None:
-    from kakao_mcp import controller
-    from kakao_mma_news.kakao_ui_guard import clear_blocking_dialogs_or_raise
-
-    room_hwnd = controller.find_chat_window(room)
-    if isinstance(room_hwnd, int) and room_hwnd:
-        clear_blocking_dialogs_or_raise(room_hwnd)
+    target = find_open_room(room)
+    if not target:
+        raise RuntimeError("Exact KakaoTalk room is no longer open; text delivery stopped.")
+    focus_room_input(room, target["hwnd"])
 
 
 def parse_tool_json(result: Any) -> dict[str, Any]:
@@ -78,41 +74,11 @@ async def call_tool(
     return parse_tool_json(result)
 
 
-async def open_room_with_retry(
-    session: Any,
-    room: str,
-    attempts: int,
-    wait_seconds: float,
-    timeout_seconds: float,
-) -> dict[str, Any]:
-    last_result: dict[str, Any] = {}
-    attempts = max(1, attempts)
-    for attempt in range(1, attempts + 1):
-        open_result = await call_tool(
-            session,
-            "kakao_open_room",
-            {"room_name": room},
-            timeout_seconds,
-        )
-        last_result = open_result
-        if not open_result.get("error"):
-            return open_result
-        if open_result.get("timed_out"):
-            return open_result
-        open_rooms = await call_tool(session, "kakao_list_open_rooms", {}, timeout_seconds)
-        print(
-            json.dumps(
-                {
-                    "open_attempt": attempt,
-                    "open_result": open_result,
-                    "open_rooms": open_rooms,
-                },
-                ensure_ascii=False,
-            )
-        )
-        if attempt < attempts:
-            await asyncio.sleep(wait_seconds)
-    return last_result
+def _sent_by_mcp(result: dict[str, Any]) -> bool:
+    # The MCP server returns just a message on success, unlike its controller.
+    return not result.get("error") and result.get("success") is not False and (
+        result.get("success") is True or bool(result.get("message"))
+    )
 
 
 def post_chunks_to_open_room(
@@ -190,22 +156,19 @@ async def post_summary(args: argparse.Namespace) -> int:
         raise RuntimeError(f"Summary file is empty: {summary_path}")
 
     chunks = split_message(message, args.max_chars)
-    guard_result: dict[str, Any] = {}
-    if not args.skip_login_guard:
-        from kakao_login_guard import ensure_kakao_ready
-
-        print(json.dumps({"phase": "kakao_login_guard_start"}), flush=True)
-        guard_result = ensure_kakao_ready(
-            room=args.room,
-            wait_seconds=max(15.0, args.open_retry_wait * max(1, args.open_attempts)),
-            open_room=False,
-        )
-        print(json.dumps({"kakao_login_guard": guard_result}, ensure_ascii=False), flush=True)
-
-    existing_room_result = guard_result.get("room_result") or {}
-    room_is_open = existing_room_result.get("success") is True
-
-    if room_is_open:
+    print(json.dumps({"phase": "kakao_login_guard_start"}), flush=True)
+    guard_result = ensure_kakao_ready(
+        room=args.room,
+        wait_seconds=max(15.0, args.open_retry_wait * max(1, args.open_attempts)),
+        open_attempts=args.open_attempts,
+        retry_wait=args.open_retry_wait,
+        allow_login=not args.skip_login_guard,
+    )
+    print(json.dumps({"kakao_login_guard": guard_result}, ensure_ascii=False), flush=True)
+    target = guard_result["room_result"]
+    if not target or target.get("success") is not True:
+        raise RuntimeError("An exact KakaoTalk room was not confirmed.")
+    if target["already_open"]:
         print(json.dumps({"phase": "direct_open_room_send"}), flush=True)
         return post_chunks_to_open_room(args, summary_path, chunks)
 
@@ -215,7 +178,7 @@ async def post_summary(args: argparse.Namespace) -> int:
     command = resolve_mcp_command(args.mcp_command)
     params = StdioServerParameters(command=command, args=[])
 
-    print(json.dumps({"phase": "mcp_session_start", "room_is_open": room_is_open}), flush=True)
+    print(json.dumps({"phase": "mcp_session_start", "room_is_open": True}), flush=True)
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
@@ -224,61 +187,6 @@ async def post_summary(args: argparse.Namespace) -> int:
             if not health.get("running"):
                 print(json.dumps({"health": health}, ensure_ascii=False))
                 raise RuntimeError("KakaoTalk is not running on this Windows runner.")
-
-            if room_is_open:
-                open_result = existing_room_result
-            else:
-                open_result = await open_room_with_retry(
-                    session,
-                    args.room,
-                    attempts=args.open_attempts,
-                    wait_seconds=args.open_retry_wait,
-                    timeout_seconds=args.tool_timeout,
-                )
-            if is_kakao_delivery_paused():
-                print(
-                    json.dumps(
-                        {
-                            **delivery_status(room=args.room, delivery_type="text"),
-                            "summary": str(summary_path),
-                            "skipped": True,
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-                return 0
-            if open_result.get("error"):
-                print(json.dumps({"open_result": open_result}, ensure_ascii=False))
-                ensure_room_not_blocked(args.room)
-                config = load_config(None)
-                config = replace(
-                    config,
-                    target_chatroom=args.room,
-                    kakao_enabled=True,
-                    kakao_send_enter=True,
-                    kakao_max_chunk_chars=args.max_chars,
-                    kakao_wait_seconds=max(5.0, args.open_retry_wait * 3),
-                    kakao_step_delay_seconds=1.0,
-                )
-                posted = post_to_kakao(config, message)
-                print(
-                    json.dumps(
-                        {
-                            "room": args.room,
-                            "summary": str(summary_path),
-                            "chunks": len(chunks),
-                            "sent": [{"message": "Message sent via clipboard fallback"}] if posted else [],
-                            "verify_found": None,
-                            "fallback": "clipboard",
-                            "delivery_paused": not posted,
-                            "skipped": not posted,
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-                return 0
 
             sent = []
             for index, chunk in enumerate(chunks, start=1):
@@ -305,7 +213,7 @@ async def post_summary(args: argparse.Namespace) -> int:
                     args.tool_timeout,
                 )
                 sent.append(result)
-                if result.get("error"):
+                if not _sent_by_mcp(result):
                     print(json.dumps({"send_results": sent}, ensure_ascii=False))
                     raise RuntimeError(f"Failed to send chunk {index}/{len(chunks)}")
 

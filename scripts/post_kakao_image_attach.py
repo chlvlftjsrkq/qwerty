@@ -11,7 +11,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import pyautogui
-import pyperclip
 from kakao_mcp import controller
 from kakao_mma_news.delivery_control import delivery_status, is_kakao_delivery_paused, kakao_delivery_lock
 from kakao_mma_news.kakao_ui_guard import (
@@ -22,7 +21,7 @@ from kakao_mma_news.kakao_ui_guard import (
     submit_file_dialog,
     wait_for_new_file_dialog,
 )
-from kakao_login_guard import ensure_chat_tab, ensure_kakao_ready
+from scripts.kakao_login_guard import ensure_kakao_ready, require_room_foreground
 
 pyautogui.FAILSAFE = False
 
@@ -43,61 +42,6 @@ def get_window_rect(hwnd: int) -> tuple[int, int, int, int]:
     import win32gui
 
     return tuple(int(value) for value in win32gui.GetWindowRect(hwnd))
-
-
-def bring_room_to_front(
-    room: str,
-    wait: float,
-    attempts: int,
-    retry_wait: float,
-) -> tuple[int, tuple[int, int, int, int], dict]:
-    hwnd = controller.find_chat_window(room)
-    open_result = (
-        {
-            "success": True,
-            "message": f"Chat room '{room}' is already open",
-            "hwnd": int(hwnd),
-            "already_open": True,
-        }
-        if hwnd
-        else {}
-    )
-    for attempt in range(1, max(1, attempts) + 1):
-        if hwnd:
-            break
-        ensure_chat_tab(wait_seconds=max(0.5, wait))
-        open_result = controller.search_and_open_room(room)
-        time.sleep(wait)
-        hwnd = controller.find_chat_window(room)
-        if not hwnd:
-            ensure_chat_tab(wait_seconds=max(0.5, wait))
-            pyautogui.hotkey("ctrl", "f")
-            time.sleep(0.5)
-            pyperclip.copy(room)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.5)
-            pyautogui.press("enter")
-            time.sleep(wait)
-            hwnd = controller.find_chat_window(room)
-        if hwnd:
-            break
-        print(
-            json.dumps(
-                {
-                    "open_attempt": attempt,
-                    "room": room,
-                    "open_result": open_result,
-                    "room_hwnd": int(hwnd or 0),
-                },
-                ensure_ascii=False,
-            )
-        )
-        time.sleep(retry_wait)
-    if not hwnd:
-        raise RuntimeError(f"KakaoTalk room window was not found: {room}")
-    controller.bring_window_to_front(hwnd)
-    time.sleep(wait)
-    return int(hwnd), get_window_rect(hwnd), open_result
 
 
 def attach_image(
@@ -121,7 +65,8 @@ def attach_image(
     guard_result = ensure_kakao_ready(
         room=room,
         wait_seconds=max(15.0, open_wait * max(1, open_attempts)),
-        open_room=False,
+        open_attempts=open_attempts,
+        retry_wait=open_retry_wait,
     )
     print(json.dumps({"kakao_login_guard": guard_result}, ensure_ascii=False))
 
@@ -132,8 +77,10 @@ def attach_image(
             "skipped": True,
         }
 
-    hwnd, rect, open_result = bring_room_to_front(room, open_wait, open_attempts, open_retry_wait)
-    attach_point = file_icon_point(rect)
+    open_result = guard_result["room_result"]
+    hwnd = open_result["hwnd"]
+    controller.bring_window_to_front(hwnd)
+    time.sleep(open_wait)
     stale_dialogs_closed = close_owned_common_dialogs(hwnd)
     if stale_dialogs_closed:
         controller.bring_window_to_front(hwnd)
@@ -152,6 +99,9 @@ def attach_image(
         for _attempt in range(2):
             controller.bring_window_to_front(hwnd)
             time.sleep(0.3)
+            require_room_foreground(room, hwnd)
+            rect = get_window_rect(hwnd)
+            attach_point = file_icon_point(rect)
             pyautogui.click(*attach_point)
             dialog = wait_for_new_file_dialog(
                 hwnd,
