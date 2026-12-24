@@ -7,9 +7,9 @@
       "audio": "audio/2026-12-23-병무청.mp3",
       "script": "scripts/2026-12-23-병무청.txt",
       "summary": "../summaries/summary-2026-12-23-병무청.md",
-      "tts_provider": "edge",
-      "tts_model": "edge-tts",
-      "updated_at": "2026-12-24T09:51:42+09:00"
+      "tts_provider": "gemini",
+      "tts_model": "gemini-3.1-flash-tts-preview",
+      "updated_at": "2026-12-24T09:58:21+09:00"
     },
     {
       "date": "2026-12-22-병무청",
